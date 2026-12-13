@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Claude Code authentication for accurate mode**: `--accurate` now works without
+  `ANTHROPIC_API_KEY` by reusing the local Claude Code login for
+  `/v1/messages/count_tokens` (`Authorization: Bearer` + `anthropic-beta: oauth-2025-04-20`)
+  - Credential lookup follows Claude Code's own storage (the method promptfoo uses):
+    `CLAUDE_CODE_OAUTH_TOKEN`, then the macOS Keychain entry `Claude Code-credentials`
+    (with the `CLAUDE_CONFIG_DIR` hash suffix), then `${CLAUDE_CONFIG_DIR:-~/.claude}/.credentials.json`
+  - `ANTHROPIC_API_KEY` still takes precedence when set
+  - Credentials are read-only: expired tokens are reported, never refreshed
+  - New `tokenizers::claude::auth` module with an `AuthProvider` trait,
+    `ApiKeyProvider`, and `ClaudeCodeProvider`
+  - Fallback warnings name the credential source (never the secret)
+
 ### Changed
+
+- Missing-credentials error now suggests `claude /login` alongside `ANTHROPIC_API_KEY`
 
 - **MSRV Bump**: Updated Minimum Supported Rust Version from 1.85.0 to 1.86.0
   - Required for `io::Error::other()` API (used in `src/api/consent.rs`)

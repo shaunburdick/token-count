@@ -2,9 +2,11 @@
 //!
 //! This module provides tokenization for Claude models using a hybrid approach:
 //! - **Default**: Adaptive estimation based on content type (code vs. prose)
-//! - **Optional**: Exact counting via Anthropic API (requires API key and --accurate flag)
+//! - **Optional**: Exact counting via Anthropic API (requires --accurate flag and either
+//!   `ANTHROPIC_API_KEY` or a local Claude Code login; see [`auth`])
 
 mod api_client;
+pub mod auth;
 mod estimation;
 mod models;
 
@@ -15,15 +17,17 @@ pub use models::claude_models;
 use crate::error::TokenError;
 use crate::tokenizers::registry::ModelConfig;
 use crate::tokenizers::{ModelInfo, TokenDetail, Tokenizer};
-use std::env;
 
 /// Tokenizer for Anthropic Claude models
 pub struct ClaudeTokenizer {
     /// Model configuration (name, context window, etc.)
     config: ModelConfig,
 
-    /// Optional API client (only if --accurate flag set and API key available)
+    /// Optional API client (only if --accurate flag set and credentials available)
     api_client: Option<ClaudeApiClient>,
+
+    /// Where the API credentials came from (only if `api_client` is set)
+    credential_source: Option<auth::CredentialSource>,
 }
 
 impl ClaudeTokenizer {
@@ -35,19 +39,26 @@ impl ClaudeTokenizer {
     ///
     /// # Returns
     /// * `Ok(Self)` - Successfully created tokenizer
-    /// * `Err(TokenError::MissingApiKey)` - API key required but not found
+    /// * `Err(TokenError::MissingApiKey)` - Credentials required but none found
+    /// * `Err(TokenError::ClaudeCodeCredentials)` - A Claude Code login was found
+    ///   but cannot be used (for example, it has expired)
+    ///
+    /// In accurate mode, credentials come from [`auth::resolve_default_credential`]:
+    /// `ANTHROPIC_API_KEY` first, then the local Claude Code login.
     pub fn new(config: ModelConfig, use_accurate: bool) -> Result<Self, TokenError> {
-        let api_client = if use_accurate {
-            // Check for API key
-            match env::var("ANTHROPIC_API_KEY") {
-                Ok(key) if !key.is_empty() => Some(ClaudeApiClient::new(key)?),
-                _ => return Err(TokenError::MissingApiKey { model: config.name.clone() }),
-            }
-        } else {
-            None
+        if !use_accurate {
+            return Ok(Self { config, api_client: None, credential_source: None });
+        }
+
+        let Some(resolved) = auth::resolve_default_credential()? else {
+            return Err(TokenError::MissingApiKey { model: config.name.clone() });
         };
 
-        Ok(Self { config, api_client })
+        Ok(Self {
+            config,
+            api_client: Some(ClaudeApiClient::with_credential(resolved.credential)?),
+            credential_source: Some(resolved.source),
+        })
     }
 
     /// Count tokens using estimation or API (async helper)
@@ -61,7 +72,15 @@ impl ClaudeTokenizer {
             match client.count_tokens(&self.config.name, text).await {
                 Ok(count) => Ok(count),
                 Err(e) => {
-                    eprintln!("Warning: API call failed ({}), falling back to estimation", e);
+                    let source = self
+                        .credential_source
+                        .as_ref()
+                        .map(|source| format!(" with credentials from {}", source))
+                        .unwrap_or_default();
+                    eprintln!(
+                        "Warning: API call{} failed ({}), falling back to estimation",
+                        source, e
+                    );
                     Ok(estimate_tokens(text))
                 }
             }

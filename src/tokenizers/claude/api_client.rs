@@ -3,6 +3,7 @@
 //! This module provides an async HTTP client for calling Anthropic's
 //! count_tokens API with retry logic and proper error handling.
 
+use super::auth::ClaudeCredential;
 use crate::error::TokenError;
 use reqwest;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,8 @@ use std::time::Duration;
 /// HTTP client for Anthropic API token counting
 pub struct ClaudeApiClient {
     client: reqwest::Client,
-    api_key: String,
+    credential: ClaudeCredential,
+    endpoint: String,
 }
 
 impl ClaudeApiClient {
@@ -36,13 +38,30 @@ impl ClaudeApiClient {
     /// * `Ok(Self)` - Successfully created client
     /// * `Err(TokenError)` - Failed to build HTTP client
     pub fn new(api_key: String) -> Result<Self, TokenError> {
+        Self::with_credential(ClaudeCredential::ApiKey(api_key))
+    }
+
+    /// Create a new API client that authenticates with `credential`
+    ///
+    /// # Arguments
+    /// * `credential` - An API key or a Claude Code OAuth token
+    ///
+    /// # Returns
+    /// * `Ok(Self)` - Successfully created client
+    /// * `Err(TokenError)` - Failed to build HTTP client
+    pub fn with_credential(credential: ClaudeCredential) -> Result<Self, TokenError> {
+        Self::with_endpoint(credential, Self::API_ENDPOINT.to_string())
+    }
+
+    /// Create a client that sends requests to `endpoint` (tests use a mock server)
+    fn with_endpoint(credential: ClaudeCredential, endpoint: String) -> Result<Self, TokenError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(Self::TIMEOUT_SECS))
             .user_agent(format!("token-count/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| TokenError::ApiError(format!("Failed to create HTTP client: {}", e)))?;
 
-        Ok(Self { client, api_key })
+        Ok(Self { client, credential, endpoint })
     }
 
     /// Count tokens via API with automatic retry logic
@@ -90,9 +109,8 @@ impl ClaudeApiClient {
         };
 
         let response = self
-            .client
-            .post(Self::API_ENDPOINT)
-            .header("x-api-key", &self.api_key)
+            .credential
+            .apply(self.client.post(&self.endpoint))
             .header("anthropic-version", Self::API_VERSION)
             .json(&request)
             .send()
@@ -102,7 +120,7 @@ impl ClaudeApiClient {
         let status = response.status();
 
         if !status.is_success() {
-            return Err(Self::parse_api_error(status.as_u16(), response).await);
+            return Err(self.parse_api_error(status.as_u16(), response).await);
         }
 
         let body: CountTokensResponse = response
@@ -114,7 +132,7 @@ impl ClaudeApiClient {
     }
 
     /// Parse API error response into appropriate TokenError
-    async fn parse_api_error(status_code: u16, response: reqwest::Response) -> TokenError {
+    async fn parse_api_error(&self, status_code: u16, response: reqwest::Response) -> TokenError {
         // Try to parse error body for detailed message
         let error_msg = match response.json::<ApiErrorResponse>().await {
             Ok(err_resp) => format!("{}: {}", err_resp.error.error_type, err_resp.error.message),
@@ -122,6 +140,7 @@ impl ClaudeApiClient {
         };
 
         match status_code {
+            401 if self.credential.is_oauth() => TokenError::InvalidOAuthToken,
             401 => TokenError::InvalidApiKey,
             429 => TokenError::RateLimited,
             500..=599 => TokenError::ApiServerError(status_code),
@@ -211,5 +230,77 @@ mod tests {
     fn test_client_creation() {
         let client = ClaudeApiClient::new("test-key".to_string());
         assert!(client.is_ok());
+    }
+
+    const BODY: &str =
+        r#"{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}"#;
+
+    fn mock_client(server: &mockito::Server, credential: ClaudeCredential) -> ClaudeApiClient {
+        let endpoint = format!("{}/v1/messages/count_tokens", server.url());
+        ClaudeApiClient::with_endpoint(credential, endpoint).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_api_key_sent_as_x_api_key() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/messages/count_tokens")
+            .match_header("x-api-key", "sk-ant-api03-test")
+            .match_header("authorization", mockito::Matcher::Missing)
+            .match_header("anthropic-beta", mockito::Matcher::Missing)
+            .match_header("anthropic-version", "2023-06-01")
+            .match_body(mockito::Matcher::JsonString(BODY.to_string()))
+            .with_body(r#"{"input_tokens": 7}"#)
+            .create_async()
+            .await;
+
+        let client =
+            mock_client(&server, ClaudeCredential::ApiKey("sk-ant-api03-test".to_string()));
+        assert_eq!(client.count_tokens("claude-sonnet-4-6", "hi").await.unwrap(), 7);
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_oauth_token_sent_as_bearer_with_beta() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/messages/count_tokens")
+            .match_header("authorization", "Bearer sk-ant-oat01-test")
+            .match_header("anthropic-beta", "oauth-2025-04-20")
+            .match_header("x-api-key", mockito::Matcher::Missing)
+            .match_header("anthropic-version", "2023-06-01")
+            .match_body(mockito::Matcher::JsonString(BODY.to_string()))
+            .with_body(r#"{"input_tokens": 9}"#)
+            .create_async()
+            .await;
+
+        let client =
+            mock_client(&server, ClaudeCredential::OAuthToken("sk-ant-oat01-test".to_string()));
+        assert_eq!(client.count_tokens("claude-sonnet-4-6", "hi").await.unwrap(), 9);
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_unauthorized_error_matches_credential_kind() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/v1/messages/count_tokens")
+            .with_status(401)
+            .with_body(r#"{"error":{"type":"authentication_error","message":"bad"}}"#)
+            .expect(2)
+            .create_async()
+            .await;
+
+        let oauth = mock_client(&server, ClaudeCredential::OAuthToken("t".to_string()));
+        assert!(matches!(
+            oauth.count_tokens("claude-sonnet-4-6", "hi").await,
+            Err(TokenError::InvalidOAuthToken)
+        ));
+
+        let api_key = mock_client(&server, ClaudeCredential::ApiKey("k".to_string()));
+        assert!(matches!(
+            api_key.count_tokens("claude-sonnet-4-6", "hi").await,
+            Err(TokenError::InvalidApiKey)
+        ));
     }
 }

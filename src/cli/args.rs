@@ -25,7 +25,7 @@ pub struct Cli {
     #[arg(long)]
     pub list_models: bool,
 
-    /// Use API for exact token counts (requires ANTHROPIC_API_KEY for Claude models)
+    /// Use API for exact token counts (Claude models: uses ANTHROPIC_API_KEY or a Claude Code login)
     #[arg(long)]
     pub accurate: bool,
 

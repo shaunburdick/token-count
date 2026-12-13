@@ -2033,6 +2033,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "strsim",
  "tempfile",
  "thiserror 1.0.69",
