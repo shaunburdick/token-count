@@ -20,12 +20,14 @@ pub enum TokenError {
     #[error("Tokenization error: {0}")]
     Tokenization(String),
 
-    /// API key not found in environment
+    /// No Anthropic credentials found (no API key and no Claude Code login)
     #[error(
-        "Accurate mode requires ANTHROPIC_API_KEY environment variable.\n\n\
-         Get your API key from: https://console.anthropic.com/\n\
-         Then set: export ANTHROPIC_API_KEY=\"sk-ant-...\"\n\n\
-         For offline estimation (no API key needed), omit --accurate flag:\n  \
+        "Accurate mode requires Anthropic credentials, and none were found.\n\n\
+         Option 1: set an API key from https://console.anthropic.com/\n  \
+         export ANTHROPIC_API_KEY=\"sk-ant-...\"\n\n\
+         Option 2: sign in to Claude Code, and token-count will use that login\n  \
+         claude /login\n\n\
+         For offline estimation (no credentials needed), omit --accurate flag:\n  \
          token-count --model {model}"
     )]
     MissingApiKey { model: String },
@@ -36,6 +38,22 @@ pub enum TokenError {
          Get a valid key from: https://console.anthropic.com/"
     )]
     InvalidApiKey,
+
+    /// Claude Code OAuth token rejected (401 response)
+    #[error(
+        "The Anthropic API rejected the Claude Code login.\n\n\
+         Run `claude` to refresh it, or `claude /login` to sign in again.\n\
+         Or set ANTHROPIC_API_KEY to use an API key instead."
+    )]
+    InvalidOAuthToken,
+
+    /// Claude Code credentials were found but cannot be used
+    #[error(
+        "Claude Code credentials cannot be used: {0}.\n\n\
+         Run `claude` to refresh the login, or `claude /login` to sign in again.\n\
+         Or set ANTHROPIC_API_KEY to use an API key instead."
+    )]
+    ClaudeCodeCredentials(String),
 
     /// Rate limit exceeded (429 response)
     #[error(
@@ -78,6 +96,8 @@ impl TokenError {
             Self::Tokenization(_) => 1,
             Self::MissingApiKey { .. } => 1,
             Self::InvalidApiKey => 1,
+            Self::InvalidOAuthToken => 1,
+            Self::ClaudeCodeCredentials(_) => 1,
             Self::RateLimited => 1,
             Self::ApiServerError(_) => 1,
             Self::ApiError(_) => 1,

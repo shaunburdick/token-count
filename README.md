@@ -216,7 +216,7 @@ echo 'Hello, Claude!' | token-count --model claude
 4
 ```
 
-**Exact API Mode (Optional)** - Requires `ANTHROPIC_API_KEY`:
+**Exact API Mode (Optional)** - Uses `ANTHROPIC_API_KEY` or your Claude Code login:
 ```bash
 # Exact count via Anthropic API (requires consent)
 export ANTHROPIC_API_KEY="sk-ant-..."
@@ -227,6 +227,22 @@ echo 'Hello, Claude!' | token-count --model claude --accurate
 # Skip prompt for automation
 cat file.txt | token-count --model claude --accurate -y
 ```
+
+If `ANTHROPIC_API_KEY` is not set, accurate mode uses your local
+[Claude Code](https://code.claude.com/) login instead (Pro/Max subscription or
+`claude setup-token`), so no separate API key is needed. Credentials are
+tried in this order:
+
+1. `ANTHROPIC_API_KEY` (sent as `x-api-key`)
+2. `CLAUDE_CODE_OAUTH_TOKEN` (long-lived token from `claude setup-token`)
+3. macOS Keychain entry `Claude Code-credentials` (where Claude Code stores its login on macOS)
+4. `~/.claude/.credentials.json` (Linux, Windows, and the macOS fallback)
+
+`CLAUDE_CONFIG_DIR` is honored the same way Claude Code honors it: it moves the
+credentials file, and selects that profile's Keychain entry. token-count only
+reads these credentials and never refreshes them, because a refresh would log
+Claude Code out. If the stored token has expired, run `claude` once to refresh
+it.
 
 **How Claude Estimation Works:**
 - Detects content type (code vs. prose) using punctuation and keyword analysis
